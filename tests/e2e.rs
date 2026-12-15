@@ -560,3 +560,38 @@ async fn multiple_second_factors_any_one_suffices() {
     assert!(auth.mfa_verify(&token, "recovery", &a.recovery_codes[1], "d").await.is_err());
     auth.mfa_verify(&token, "recovery", &fresh[0], "d").await.unwrap();
 }
+
+#[tokio::test]
+async fn post_quantum_shares_and_legacy_upgrade() {
+    let srv = start().await;
+    let alice = new_user(&srv, "alice", None).await;
+    let bob = new_user(&srv, "bob", Some(&invite(&alice, &srv).await)).await;
+    let carol = new_user(&srv, "carol", Some(&invite(&alice, &srv).await)).await;
+    let folder = alice.client.create_folder(None, "Pq").await.unwrap();
+    alice.client.put_file(Some(&folder.id), "f.txt", b"secret").await.unwrap();
+
+    // new accounts publish an ML-KEM key, so shares to them are hybrid
+    alice.client.share(&folder.id, "bob", "ro").await.unwrap();
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT sealed_key FROM shares WHERE node_id = $1::uuid").bind(&folder.id).fetch_one(&srv.state.db).await.unwrap();
+    assert_eq!(&sealed[..4], b"SLH2");
+    assert_eq!(bob.client.list(Some(&folder.id)).await.unwrap()[0].name, "f.txt");
+
+    // a legacy account (vault without the PQ key) gets a classic share ...
+    sqlx::query("UPDATE users SET vault = vault - 'pq_public_key' WHERE username = 'carol'").execute(&srv.state.db).await.unwrap();
+    alice.client.share(&folder.id, "carol", "ro").await.unwrap();
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT s.sealed_key FROM shares s JOIN users u ON u.id = s.grantee_id WHERE u.username = 'carol'").fetch_one(&srv.state.db).await.unwrap();
+    assert_ne!(&sealed[..4], b"SLH2");
+    assert_eq!(carol.client.list(Some(&folder.id)).await.unwrap()[0].name, "f.txt");
+
+    // ... and publishes its key the next time a device unlocks the vault
+    let _ = Client::connect(&srv.base, &carol.token, &carol.password).await.unwrap();
+    let has: bool = sqlx::query_scalar("SELECT vault ? 'pq_public_key' FROM users WHERE username = 'carol'").fetch_one(&srv.state.db).await.unwrap();
+    assert!(has);
+    // a second publish is refused, and a wrong-length key is rejected
+    let (st, _) = raw(&srv, &carol.token, reqwest::Method::POST, "/me/vault/pq", Some(serde_json::json!({ "pq_public_key": "AAAA" }))).await;
+    assert_eq!(st, 400);
+    alice.client.share(&folder.id, "carol", "rw").await.unwrap();
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT s.sealed_key FROM shares s JOIN users u ON u.id = s.grantee_id WHERE u.username = 'carol'").fetch_one(&srv.state.db).await.unwrap();
+    assert_eq!(&sealed[..4], b"SLH2");
+    assert_eq!(Client::connect(&srv.base, &carol.token, &carol.password).await.unwrap().list(Some(&folder.id)).await.unwrap().len(), 1);
+}

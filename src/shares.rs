@@ -28,7 +28,7 @@ async fn create_share(State(state): State<AppState>, Auth(user): Auth, Json(req)
     if !["rw", "ro"].contains(&req.permission.as_str()) {
         return Err(ApiError::bad("permission must be rw or ro"));
     }
-    if req.sealed_key.is_empty() || req.sealed_key.len() > 512 {
+    if req.sealed_key.is_empty() || req.sealed_key.len() > 2048 {
         return Err(ApiError::bad("invalid sealed key"));
     }
     let grantee: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND disabled = false")

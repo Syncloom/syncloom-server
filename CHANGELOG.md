@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/). Syncloom is a public preview until 1.0.
 
+## [Unreleased]
+
+### Added
+- Post-quantum sharing: `GET /users/{name}/pubkey` also returns `pq_public_key`; `POST /me/vault/pq` lets an existing account add it once; sealed share keys may be up to 2048 bytes (hybrid boxes are about 1.2 KB).
+
 ## [0.1.0] - 2026-11-02
 
 First public preview.

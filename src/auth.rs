@@ -283,7 +283,7 @@ async fn register(State(state): State<AppState>, Json(req): Json<RegisterReq>) -
     if !valid_username(&username) {
         return Err(ApiError::bad("username must be 3-64 characters of a-z 0-9 . _ -"));
     }
-    if req.vault.public_key.len() != 32 {
+    if req.vault.public_key.len() != 32 || !valid_pq_key(&req.vault.pq_public_key) {
         return Err(ApiError::bad("invalid vault"));
     }
     let hash = hash_secret(req.auth_secret).await?;
@@ -626,7 +626,7 @@ async fn me(State(state): State<AppState>, Auth(user): Auth) -> ApiResult<Json<M
 
 /// OIDC users have no password, so they create their vault passphrase after the first login.
 async fn put_vault(State(state): State<AppState>, Auth(user): Auth, Json(vault): Json<VaultBundle>) -> ApiResult<StatusCode> {
-    if vault.public_key.len() != 32 {
+    if vault.public_key.len() != 32 || !valid_pq_key(&vault.pq_public_key) {
         return Err(ApiError::bad("invalid vault"));
     }
     let r = sqlx::query("UPDATE users SET vault = $2, public_key = $3 WHERE id = $1 AND vault IS NULL")
@@ -653,7 +653,7 @@ async fn change_password(State(state): State<AppState>, Auth(user): Auth, Json(r
     }
     // the public key and wrapped private key must not change: this only re-wraps the master key
     let old: VaultBundle = serde_json::from_value(r.try_get("vault")?).map_err(|e| ApiError::Internal(e.to_string()))?;
-    if old.public_key != req.vault.public_key || old.wrapped_private_key != req.vault.wrapped_private_key || old.wrapped_master_recovery != req.vault.wrapped_master_recovery {
+    if old.public_key != req.vault.public_key || old.wrapped_private_key != req.vault.wrapped_private_key || old.wrapped_master_recovery != req.vault.wrapped_master_recovery || old.pq_public_key != req.vault.pq_public_key {
         return Err(ApiError::bad("vault keys must not change"));
     }
     let new_hash = hash_secret(req.new_auth_secret).await?;
@@ -694,12 +694,36 @@ async fn revoke_device(State(state): State<AppState>, Auth(user): Auth, Path(id)
 }
 
 async fn user_pubkey(State(state): State<AppState>, Auth(_): Auth, Path(username): Path<String>) -> ApiResult<Json<PublicKeyResp>> {
-    let pk: Option<Vec<u8>> = sqlx::query_scalar("SELECT public_key FROM users WHERE username = $1 AND disabled = false")
+    let row: Option<(Option<Vec<u8>>, Option<serde_json::Value>)> = sqlx::query_as("SELECT public_key, vault FROM users WHERE username = $1 AND disabled = false")
         .bind(username.to_lowercase())
         .fetch_optional(&state.db)
-        .await?
-        .flatten();
-    Ok(Json(PublicKeyResp { public_key: pk.ok_or(ApiError::NotFound)? }))
+        .await?;
+    let (pk, vault) = row.ok_or(ApiError::NotFound)?;
+    let pq_public_key = vault.and_then(|v| serde_json::from_value::<VaultBundle>(v).ok()).map(|b| b.pq_public_key).unwrap_or_default();
+    Ok(Json(PublicKeyResp { public_key: pk.ok_or(ApiError::NotFound)?, pq_public_key }))
+}
+
+/// An empty key means "legacy account"; otherwise it must be an ML-KEM-768 encapsulation key.
+fn valid_pq_key(k: &[u8]) -> bool {
+    k.is_empty() || k.len() == syncloom_core::crypto::PQ_PUBLIC_LEN
+}
+
+/// Adds the post-quantum public key to a vault that was created before hybrid sharing existed.
+/// It can be set once and never changed: it is derived from the master key, so it cannot be
+/// replaced by a client that does not hold the vault.
+async fn put_pq_key(State(state): State<AppState>, Auth(user): Auth, Json(req): Json<PqKeyReq>) -> ApiResult<StatusCode> {
+    if req.pq_public_key.len() != syncloom_core::crypto::PQ_PUBLIC_LEN {
+        return Err(ApiError::bad("invalid post-quantum key"));
+    }
+    let r = sqlx::query("UPDATE users SET vault = jsonb_set(vault, '{pq_public_key}', to_jsonb($2::text)) WHERE id = $1 AND vault IS NOT NULL AND NOT (vault ? 'pq_public_key')")
+        .bind(user.id)
+        .bind(syncloom_core::b64::encode(&req.pq_public_key))
+        .execute(&state.db)
+        .await?;
+    if r.rows_affected() == 0 {
+        return Err(ApiError::conflict("post-quantum key already set"));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub fn routes() -> Router<AppState> {
@@ -719,6 +743,7 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me))
         .route("/me/vault", put(put_vault))
         .route("/me/password", post(change_password))
+        .route("/me/vault/pq", post(put_pq_key))
         .route("/me/mfa", get(list_mfa))
         .route("/me/mfa/:id", axum::routing::patch(rename_mfa).delete(delete_mfa))
         .route("/me/recovery-codes", post(new_recovery_codes))

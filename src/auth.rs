@@ -621,6 +621,7 @@ async fn me(State(state): State<AppState>, Auth(user): Auth) -> ApiResult<Json<M
     Ok(Json(MeResp {
         user: user_info(&state, user.id).await?,
         vault: vault.and_then(|v| serde_json::from_value(v).ok()),
+        server_version: env!("CARGO_PKG_VERSION").to_string(),
     }))
 }
 

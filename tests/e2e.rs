@@ -232,6 +232,22 @@ async fn duplicate_names_are_renamed_for_everyone() {
 }
 
 #[tokio::test]
+async fn parallel_upload_keeps_order_and_reports_progress() {
+    let srv = start().await;
+    let a = new_user(&srv, "alice", None).await;
+    // many batches of distinct chunks, followed by a long run of identical ones
+    let mut data: Vec<u8> = (0..12_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    data.extend(vec![0u8; 8_000_000]);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let meta = syncloom_core::node::NodeMeta::default();
+    let n = a.client.upload_new_file(None, "large.bin", &meta, || Ok(&data[..]), &|b| seen.lock().unwrap().push(b)).await.unwrap();
+    assert_eq!(a.client.download_bytes(&n.id, None).await.unwrap(), data);
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "progress only grows");
+    assert!(*seen.last().unwrap() >= data.len() as u64);
+}
+
+#[tokio::test]
 async fn trash_restore_purge_and_retention() {
     let srv = start().await;
     let a = new_user(&srv, "alice", None).await;

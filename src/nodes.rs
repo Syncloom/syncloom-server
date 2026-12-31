@@ -327,7 +327,8 @@ async fn missing_chunks(State(state): State<AppState>, Auth(_): Auth, Json(req):
     if req.hashes.len() > 10_000 || req.hashes.iter().any(|h| !valid_hash(h)) {
         return Err(ApiError::bad("invalid hashes"));
     }
-    let have: Vec<String> = sqlx::query_scalar("SELECT hash FROM chunks WHERE hash = ANY($1)").bind(&req.hashes).fetch_all(&state.db).await?;
+    // a resumed upload relies on what is reported here, so restart the clean-up grace period of those chunks
+    let have: Vec<String> = sqlx::query_scalar("UPDATE chunks SET created_at = now() WHERE hash = ANY($1) RETURNING hash").bind(&req.hashes).fetch_all(&state.db).await?;
     let have: std::collections::HashSet<_> = have.into_iter().collect();
     Ok(Json(MissingChunksResp { missing: req.hashes.into_iter().filter(|h| !have.contains(h)).collect() }))
 }

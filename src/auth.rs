@@ -512,7 +512,7 @@ async fn new_recovery_codes(State(state): State<AppState>, Auth(user): Auth) -> 
     Ok(Json(RecoveryCodesResp { recovery_codes: make_recovery_codes(&state, user.id).await? }))
 }
 
-// ----- WebAuthn (hardware security keys) -----
+// ----- WebAuthn (passkeys and hardware security keys) -----
 
 fn webauthn(state: &AppState) -> ApiResult<&Webauthn> {
     state.webauthn.as_ref().ok_or_else(|| ApiError::Internal("webauthn not configured".into()))
@@ -529,12 +529,23 @@ async fn load_keys(state: &AppState, user: Uuid) -> ApiResult<Vec<(Uuid, Securit
         .collect()
 }
 
-async fn webauthn_register_start(State(state): State<AppState>, AnyAuth(user): AnyAuth) -> ApiResult<Json<CreationChallengeResponse>> {
+#[derive(Deserialize)]
+struct WaStartQuery {
+    /// Enroll a passkey (platform, password manager or phone) instead of asking for a hardware key.
+    #[serde(default)]
+    passkey: bool,
+}
+
+async fn webauthn_register_start(State(state): State<AppState>, AnyAuth(user): AnyAuth, Query(q): Query<WaStartQuery>) -> ApiResult<Json<CreationChallengeResponse>> {
     let wa = webauthn(&state)?;
     let existing: Vec<CredentialID> = load_keys(&state, user.id).await?.iter().map(|(_, k)| k.cred_id().clone()).collect();
-    let (challenge, reg) = wa
+    let (mut challenge, reg) = wa
         .start_securitykey_registration(user.id, &user.username, &user.username, Some(existing), None, None)
         .map_err(|e| ApiError::bad(format!("webauthn: {e}")))?;
+    // webauthn-rs asks the browser for a hardware key; without that hint it offers passkeys too
+    if q.passkey {
+        challenge.public_key.hints = None;
+    }
     state.wa_reg.lock().unwrap().insert(user.id, (reg, Instant::now()));
     Ok(Json(challenge))
 }
@@ -580,7 +591,9 @@ async fn webauthn_login_start(State(state): State<AppState>, MfaAuth(user): MfaA
     if keys.is_empty() {
         return Err(ApiError::bad("no security key enrolled"));
     }
-    let (challenge, st) = wa.start_securitykey_authentication(&keys).map_err(|e| ApiError::bad(format!("webauthn: {e}")))?;
+    let (mut challenge, st) = wa.start_securitykey_authentication(&keys).map_err(|e| ApiError::bad(format!("webauthn: {e}")))?;
+    // the credential may be a passkey, so leave the choice of authenticator to the browser
+    challenge.public_key.hints = None;
     state.wa_auth.lock().unwrap().insert(user.id, (st, Instant::now()));
     Ok(Json(challenge))
 }

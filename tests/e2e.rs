@@ -184,6 +184,54 @@ async fn versions_conflicts_and_restore() {
 }
 
 #[tokio::test]
+async fn interrupted_upload_is_resumed_not_duplicated() {
+    let srv = start().await;
+    let a = new_user(&srv, "alice", None).await;
+    let meta = syncloom_core::node::NodeMeta::default();
+    // what a crash leaves behind: the entry exists, the content never arrived
+    let stub = a.client.create_file_node(None, "big.zip", &meta).await.unwrap();
+    let done = a.client.upload_new_file(None, "big.zip", &meta, || Ok(&b"payload"[..]), &|_| {}).await.unwrap();
+    assert_eq!(done.id, stub.id);
+    assert_eq!(a.client.list(None).await.unwrap().len(), 1);
+    assert_eq!(a.client.download_bytes(&done.id, None).await.unwrap(), b"payload");
+
+    // a finished file is never adopted
+    let second = a.client.upload_new_file(None, "big.zip", &meta, || Ok(&b"other"[..]), &|_| {}).await.unwrap();
+    assert_ne!(second.id, done.id);
+    assert_eq!(second.name, "big (2).zip");
+    // renaming onto a taken name (here differing only in case) gets a free one as well
+    assert_eq!(a.client.rename(&second.id, "BIG.zip").await.unwrap().name, "BIG (2).zip");
+
+    // entries that are never retried are removed after a week, finished files stay
+    let old = a.client.create_file_node(None, "abandoned.bin", &meta).await.unwrap();
+    sqlx::query("UPDATE nodes SET updated_at = now() - interval '8 days'").execute(&srv.state.db).await.unwrap();
+    syncloom_server::jobs::run_maintenance(&srv.state, 86_400).await.unwrap();
+    let left = a.client.list(None).await.unwrap();
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|n| n.id != old.id));
+}
+
+#[tokio::test]
+async fn duplicate_names_are_renamed_for_everyone() {
+    let srv = start().await;
+    let a = new_user(&srv, "alice", None).await;
+    let f = a.client.put_file(None, "same.txt", b"first").await.unwrap();
+    // restoring from the trash after the name was reused is one way to get two of them
+    a.client.trash(&f.id).await.unwrap();
+    a.client.put_file(None, "same.txt", b"second").await.unwrap();
+    a.client.restore(&f.id).await.unwrap();
+
+    let mut names: Vec<String> = a.client.list(None).await.unwrap().into_iter().map(|n| n.name).collect();
+    names.sort();
+    assert_eq!(names, ["same (2).txt", "same.txt"]);
+    // the new name is stored, not only shown
+    assert!(a.client.get(&f.id).await.unwrap().name.starts_with("same"));
+    let mut again: Vec<String> = a.client.list(None).await.unwrap().into_iter().map(|n| n.name).collect();
+    again.sort();
+    assert_eq!(again, names);
+}
+
+#[tokio::test]
 async fn trash_restore_purge_and_retention() {
     let srv = start().await;
     let a = new_user(&srv, "alice", None).await;

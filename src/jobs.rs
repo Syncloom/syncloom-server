@@ -28,6 +28,16 @@ pub async fn run_maintenance(state: &AppState, chunk_grace_secs: i64) -> ApiResu
         }
     }
 
+    // uploads that were given up: files that never got any content. A retry adopts them, so wait a week.
+    let abandoned: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM nodes WHERE kind = 'file' AND head_version IS NULL AND updated_at < now() - interval '7 days'")
+        .fetch_all(&state.db)
+        .await?;
+    for id in abandoned {
+        if purge_node(state, id).await.is_ok() {
+            report.purged_nodes += 1;
+        }
+    }
+
     report.pruned_versions = sqlx::query(
         "DELETE FROM versions WHERE id IN (
              SELECT id FROM (

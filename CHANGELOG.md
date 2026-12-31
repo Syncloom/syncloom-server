@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/). Syncloom is a public preview until 1.0.
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- Passkeys can be enrolled and used for sign-in, besides hardware security keys (`?passkey=true` on registration).
+- Files that never received content are removed after 7 days.
+
+### Changed
+- Asking for missing chunks restarts the clean-up grace period of the chunks reported as present.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

@@ -84,6 +84,18 @@ async fn get_node(State(state): State<AppState>, Auth(user): Auth, Path(id): Pat
     Ok(Json(db::fetch_node(&state.db, id, acc.as_str()).await?))
 }
 
+/// True if the node or any folder above it is in the trash. Only the trashed node itself is marked.
+async fn in_trash(db: &sqlx::PgPool, id: Uuid) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "WITH RECURSIVE anc AS (SELECT parent_id, deleted_at FROM nodes WHERE id = $1
+             UNION ALL SELECT n.parent_id, n.deleted_at FROM nodes n JOIN anc a ON n.id = a.parent_id)
+         SELECT EXISTS (SELECT 1 FROM anc WHERE deleted_at IS NOT NULL)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?)
+}
+
 async fn create_node(State(state): State<AppState>, Auth(user): Auth, Json(req): Json<CreateNodeReq>) -> ApiResult<(StatusCode, Json<NodeDto>)> {
     let id = parse_uuid(&req.id)?;
     if ![KIND_FILE, KIND_FOLDER, KIND_KV].contains(&req.kind.as_str()) {
@@ -99,7 +111,7 @@ async fn create_node(State(state): State<AppState>, Auth(user): Auth, Json(req):
             let r = sqlx::query("SELECT owner_id, kind, deleted_at FROM nodes WHERE id = $1").bind(p).fetch_one(&state.db).await?;
             let kind: String = r.try_get("kind")?;
             let deleted: Option<chrono::DateTime<chrono::Utc>> = r.try_get("deleted_at")?;
-            if kind != KIND_FOLDER || deleted.is_some() {
+            if kind != KIND_FOLDER || deleted.is_some() || in_trash(&state.db, p).await? {
                 return Err(ApiError::bad("parent must be a live folder"));
             }
             (r.try_get::<Uuid, _>("owner_id")?, Some(p))
@@ -139,7 +151,7 @@ async fn update_node(State(state): State<AppState>, Auth(user): Auth, Path(id): 
         let r = sqlx::query("SELECT owner_id, kind, deleted_at FROM nodes WHERE id = $1").bind(p).fetch_one(&state.db).await?;
         let kind: String = r.try_get("kind")?;
         let deleted: Option<chrono::DateTime<chrono::Utc>> = r.try_get("deleted_at")?;
-        if kind != KIND_FOLDER || deleted.is_some() || r.try_get::<Uuid, _>("owner_id")? != node_owner {
+        if kind != KIND_FOLDER || deleted.is_some() || in_trash(&state.db, p).await? || r.try_get::<Uuid, _>("owner_id")? != node_owner {
             return Err(ApiError::bad("target must be a live folder of the same owner"));
         }
         let cyc: bool = sqlx::query_scalar(
@@ -249,7 +261,7 @@ async fn create_version(State(state): State<AppState>, Auth(user): Auth, Path(no
     let owner: Uuid = node.try_get("owner_id")?;
     let head: Option<Uuid> = node.try_get("head_version")?;
     let deleted: Option<chrono::DateTime<chrono::Utc>> = node.try_get("deleted_at")?;
-    if kind != KIND_FILE || deleted.is_some() {
+    if kind != KIND_FILE || deleted.is_some() || (head.is_none() && in_trash(&state.db, node_id).await?) {
         return Err(ApiError::bad("not a live file"));
     }
     // idempotent retry of an already-committed request

@@ -659,3 +659,34 @@ async fn post_quantum_shares_and_legacy_upgrade() {
     assert_eq!(&sealed[..4], b"SLH2");
     assert_eq!(Client::connect(&srv.base, &carol.token, &carol.password).await.unwrap().list(Some(&folder.id)).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn nothing_new_goes_into_a_trashed_tree_and_delete_empties_it() {
+    let srv = start().await;
+    let a = new_user(&srv, "alice", None).await;
+    let meta = syncloom_core::node::NodeMeta::default();
+    let top = a.client.create_folder(None, "Game.app").await.unwrap();
+    let deep = a.client.create_folder(Some(&top.id), "Contents").await.unwrap();
+    let waiting = a.client.create_file_node(Some(&deep.id), "waiting.bin", &meta).await.unwrap();
+    let done = a.client.put_file(Some(&deep.id), "done.txt", b"one").await.unwrap();
+
+    // outside the trash, deleting only trashes
+    a.client.delete(&top.id).await.unwrap();
+    assert_eq!(a.client.trash_list().await.unwrap().len(), 1);
+
+    assert!(a.client.create_file_node(Some(&deep.id), "late.bin", &meta).await.is_err());
+    assert!(a.client.create_folder(Some(&deep.id), "late").await.is_err());
+    assert!(a.client.upload_bytes(&waiting.id, None, b"late").await.is_err());
+    let other = a.client.put_file(None, "other.txt", b"x").await.unwrap();
+    assert!(a.client.move_to(&other.id, Some(&deep.id)).await.is_err());
+    // an edit of a file that already had content is still accepted
+    a.client.upload_bytes(&done.id, done.head_version.as_deref(), b"two").await.unwrap();
+
+    // emptying the trash deletes from the inside out; each call removes for good
+    a.client.delete(&done.id).await.unwrap();
+    assert!(a.client.get(&done.id).await.is_err());
+    a.client.delete(&top.id).await.unwrap();
+    assert!(a.client.get(&deep.id).await.is_err());
+    assert!(a.client.trash_list().await.unwrap().is_empty());
+    a.client.delete(&waiting.id).await.unwrap(); // already gone with its folder
+}

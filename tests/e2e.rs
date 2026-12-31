@@ -690,3 +690,32 @@ async fn nothing_new_goes_into_a_trashed_tree_and_delete_empties_it() {
     assert!(a.client.trash_list().await.unwrap().is_empty());
     a.client.delete(&waiting.id).await.unwrap(); // already gone with its folder
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_app_bundle_is_one_item_and_still_runs_after_the_round_trip() {
+    use std::os::unix::fs::PermissionsExt;
+    let srv = start().await;
+    let a = new_user(&srv, "alice", None).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("Tool.app/Contents/MacOS");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("Tool"), "#!/bin/sh\necho ran\n").unwrap();
+    std::fs::set_permissions(app.join("Tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let zip = tmp.path().join("packed");
+    syncloom_core::bundle::pack(&tmp.path().join("Tool.app"), &zip, "Tool.app").unwrap();
+
+    let meta = syncloom_core::node::NodeMeta { package: true, ..Default::default() };
+    let n = a.client.upload_new_file(None, "Tool.app", &meta, || std::fs::File::open(&zip), &|_| {}).await.unwrap();
+    assert!(n.is_file() && n.meta.package);
+    // saving a new content must not turn it back into a plain file
+    a.client.update_meta(&n.id, &syncloom_core::node::NodeMeta { mtime_ms: 5, ..Default::default() }).await.unwrap();
+    let n = a.client.get(&n.id).await.unwrap();
+    assert!(n.meta.package && n.meta.mtime_ms == 5);
+
+    let got = tmp.path().join("downloaded.zip");
+    std::fs::write(&got, a.client.download_bytes(&n.id, None).await.unwrap()).unwrap();
+    syncloom_core::bundle::unpack(&got, &tmp.path().join("copy/Tool.app")).unwrap();
+    let out = std::process::Command::new(tmp.path().join("copy/Tool.app/Contents/MacOS/Tool")).output().unwrap();
+    assert_eq!(out.stdout, b"ran\n");
+}

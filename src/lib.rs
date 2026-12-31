@@ -12,6 +12,7 @@ pub mod nodes;
 pub mod oidc;
 pub mod shares;
 pub mod state;
+pub mod transfers;
 
 use axum::{extract::DefaultBodyLimit, http::HeaderValue, routing::get, Router};
 use rand::RngCore;
@@ -55,6 +56,7 @@ pub async fn build_state(cfg: config::Config) -> Result<AppState, String> {
         wa_auth: Mutex::new(HashMap::new()),
         oidc_pending: Mutex::new(HashMap::new()),
         login_attempts: Mutex::new(HashMap::new()),
+        transfers: Default::default(),
         server_secret: secret,
     }))
 }

@@ -16,6 +16,7 @@ pub struct Inner {
     pub wa_auth: Mutex<HashMap<Uuid, (SecurityKeyAuthentication, Instant)>>,
     pub oidc_pending: Mutex<HashMap<String, (String, String, Instant)>>,
     pub login_attempts: Mutex<HashMap<String, (u32, Instant)>>,
+    pub transfers: crate::transfers::Transfers,
     /// Stable per-installation secret (used for fake prelogin params).
     pub server_secret: Vec<u8>,
 }

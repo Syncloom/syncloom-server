@@ -134,13 +134,15 @@ async fn list_links(State(state): State<AppState>, Auth(user): Auth, Query(q): Q
     rows.iter()
         .map(|r| {
             let exp: Option<chrono::DateTime<chrono::Utc>> = r.try_get("expires_at")?;
+            let id: Uuid = r.try_get("id")?;
             Ok(LinkDto {
-                id: r.try_get::<Uuid, _>("id")?.to_string(),
+                id: id.to_string(),
                 node_id: r.try_get::<Uuid, _>("node_id")?.to_string(),
                 has_password: r.try_get("has_pw")?,
                 expires_at: exp.map(|e| e.timestamp_millis()),
                 max_downloads: r.try_get("max_downloads")?,
                 downloads: r.try_get("downloads")?,
+                active: state.transfers.of(id),
             })
         })
         .collect::<ApiResult<Vec<_>>>()
@@ -249,7 +251,20 @@ async fn public_version(State(state): State<AppState>, Path((token, node_id)): P
     if updated.rows_affected() == 0 {
         return Err(ApiError::Forbidden("download limit reached".into()));
     }
-    Ok(Json(db::version_dto(&state.db, &row).await?))
+    let version = db::version_dto(&state.db, &row).await?;
+    if let Some(download) = download_id(&headers) {
+        let sizes: Vec<(String, i64)> = sqlx::query_as("SELECT DISTINCT c.hash, c.size FROM version_chunks vc JOIN chunks c ON c.hash = vc.hash WHERE vc.version_id = $1")
+            .bind(parse_uuid(&version.id)?)
+            .fetch_all(&state.db)
+            .await?;
+        state.transfers.start(ctx.id, download, node_id, sizes.into_iter().map(|(h, s)| (h, s.max(0) as u64)).collect());
+    }
+    Ok(Json(version))
+}
+
+/// Chosen by the downloader, to tell its requests apart from other downloads. Without it a download is only counted.
+fn download_id(headers: &HeaderMap) -> Option<Uuid> {
+    headers.get("x-download-id")?.to_str().ok()?.parse().ok()
 }
 
 async fn public_chunk(State(state): State<AppState>, Path((token, hash)): Path<(String, String)>, headers: HeaderMap) -> ApiResult<Response> {
@@ -267,7 +282,11 @@ async fn public_chunk(State(state): State<AppState>, Path((token, hash)): Path<(
     if !ok {
         return Err(ApiError::NotFound);
     }
-    crate::nodes::chunk_response(&state, &hash).await
+    let response = crate::nodes::chunk_response(&state, &hash).await?;
+    if let Some(download) = download_id(&headers) {
+        state.transfers.sent(ctx.id, download, &hash);
+    }
+    Ok(response)
 }
 
 pub fn routes() -> Router<AppState> {

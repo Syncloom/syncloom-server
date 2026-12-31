@@ -394,6 +394,12 @@ async fn public_links() {
     let (nested, nkey) = kids.iter().find(|(n, _)| n.name == "nested").unwrap();
     let inner = pc.list(Some(nested), Some(nkey)).await.unwrap();
     assert_eq!(pc.download(&inner[0].0, &inner[0].1).await.unwrap(), b"hello world");
+    // the owner sees that download, without learning anything about who it was
+    let seen = a.client.links(&folder.id).await.unwrap().remove(0);
+    assert_eq!(seen.active.len(), 1);
+    let t = &seen.active[0];
+    assert_eq!((t.node_id.as_str(), t.state.as_str()), (inner[0].0.id.as_str(), "done"));
+    assert!(t.total > 0 && t.sent == t.total);
     // wrong key cannot open it; the server never sees the right one
     assert!(PublicClient::open(&srv.base, &link.token, &syncloom_core::b64::encode(&[7u8; 32]), None).await.is_err());
     // nodes outside the link are not reachable through it

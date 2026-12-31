@@ -155,6 +155,7 @@ pub fn node_from_row(r: &PgRow, access: &str) -> ApiResult<NodeDto> {
         deleted: deleted.is_some(),
         updated_at: updated.timestamp_millis(),
         access: access.to_string(),
+        owner_name: None,
     })
 }
 

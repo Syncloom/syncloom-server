@@ -62,7 +62,8 @@ async fn list_nodes(State(state): State<AppState>, Auth(user): Auth, Query(q): Q
 /// Roots that other users have shared with the caller. `wrapped_key` holds the key sealed to the caller.
 async fn shared_with_me(State(state): State<AppState>, Auth(user): Auth) -> ApiResult<Json<Vec<NodeDto>>> {
     let rows = sqlx::query(&format!(
-        "SELECT {NODE_COLS}, s.permission, s.sealed_key FROM shares s JOIN nodes n ON n.id = s.node_id
+        "SELECT {NODE_COLS}, s.permission, s.sealed_key, u.username AS owner_name FROM shares s JOIN nodes n ON n.id = s.node_id
+         JOIN users u ON u.id = n.owner_id
          WHERE s.grantee_id = $1 AND n.deleted_at IS NULL ORDER BY s.created_at"
     ))
     .bind(user.id)
@@ -74,6 +75,7 @@ async fn shared_with_me(State(state): State<AppState>, Auth(user): Auth) -> ApiR
         let mut dto = db::node_from_row(r, &perm)?;
         dto.wrapped_key = r.try_get("sealed_key")?;
         dto.parent_id = None;
+        dto.owner_name = Some(r.try_get("owner_name")?);
         out.push(dto);
     }
     Ok(Json(out))
@@ -171,6 +173,8 @@ async fn update_node(State(state): State<AppState>, Auth(user): Auth, Path(id): 
         return Err(ApiError::Forbidden("only the owner can move to the root".into()));
     }
     let mut tx = state.db.begin().await?;
+    // whoever saw the node at its old place must learn that it left, or it stays on their devices
+    let mut before = if moving { record_change(&mut tx, id, "node", None, None).await? } else { Vec::new() };
     sqlx::query(
         "UPDATE nodes SET
             parent_id = CASE WHEN $2 THEN $3 ELSE parent_id END,
@@ -186,8 +190,10 @@ async fn update_node(State(state): State<AppState>, Auth(user): Auth, Path(id): 
     .bind(&req.wrapped_key)
     .execute(&mut *tx)
     .await?;
-    let users = record_change(&mut tx, id, "node", None, None).await?;
+    let mut users = record_change(&mut tx, id, "node", None, None).await?;
     tx.commit().await?;
+    before.retain(|u| !users.contains(u));
+    users.append(&mut before);
     state.notify_users(&users);
     Ok(Json(db::fetch_node(&state.db, id, acc.as_str()).await?))
 }

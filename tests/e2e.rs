@@ -400,6 +400,12 @@ async fn public_links() {
     let t = &seen.active[0];
     assert_eq!((t.node_id.as_str(), t.state.as_str()), (inner[0].0.id.as_str(), "done"));
     assert!(t.total > 0 && t.sent == t.total);
+    // many chunks, fetched several at a time, come out in the right order
+    let data = pseudo_random(3_000_000, 11);
+    a.client.put_file(Some(&sub.id), "big.bin", &data).await.unwrap();
+    let inner2 = pc.list(Some(nested), Some(nkey)).await.unwrap();
+    let (big, bkey) = inner2.iter().find(|(n, _)| n.name == "big.bin").unwrap();
+    assert_eq!(pc.download(big, bkey).await.unwrap(), data);
     // wrong key cannot open it; the server never sees the right one
     assert!(PublicClient::open(&srv.base, &link.token, &syncloom_core::b64::encode(&[7u8; 32]), None).await.is_err());
     // nodes outside the link are not reachable through it

@@ -3742,7 +3742,7 @@ dependencies = [
 
 [[package]]
 name = "syncloom-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3775,7 +3775,7 @@ dependencies = [
 
 [[package]]
 name = "syncloom-server"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "argon2",
  "axum",
